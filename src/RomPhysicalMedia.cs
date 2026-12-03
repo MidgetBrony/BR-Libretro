@@ -61,13 +61,19 @@ internal static class RomPhysicalMedia
     {
         GameObject root = NewRoot(name, null);
         var collider = root.AddComponent<BoxCollider>();
-        collider.size = new Vector3(0.12479591f, 0.03278351f, 0.17819786f);
-        collider.center = new Vector3(0.0018644333f, 0.01818639f, -0.0013141632f);
+        ResetLooseCollider(collider);
         RomMediaVisual visual = root.AddComponent<RomMediaVisual>();
         RomMediaProp prop = root.AddComponent<RomMediaProp>();
         prop.Initialize(visual, usage);
         root.SetActive(true);
         return root;
+    }
+
+    internal static void ResetLooseCollider(BoxCollider collider)
+    {
+        if (collider == null) return;
+        collider.size = new Vector3(0.12479591f, 0.03278351f, 0.17819786f);
+        collider.center = new Vector3(0.0018644333f, 0.01818639f, -0.0013141632f);
     }
 
     private static GameObject CreateDisplay(string name)

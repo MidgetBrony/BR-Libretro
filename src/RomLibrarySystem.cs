@@ -98,7 +98,7 @@ internal static class RomLibrarySystem
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
             var discovered = new Dictionary<string, RomData>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (RomSource source in sources.Sources ?? new())
+            foreach (RomSource source in (sources.Sources ?? new()).Where(value => value != null))
             {
                 if (!RomPlatformCatalog.TryGet(source.Platform, out RomPlatform platform))
                 {
@@ -170,16 +170,27 @@ internal static class RomLibrarySystem
 
     private static RomSourcesConfig LoadSources(string root)
     {
-        if (File.Exists(SourcesPath))
-            return JsonConvert.DeserializeObject<RomSourcesConfig>(File.ReadAllText(SourcesPath)) ?? new RomSourcesConfig();
-        var config = new RomSourcesConfig();
+        bool exists = File.Exists(SourcesPath);
+        var config = exists
+            ? JsonConvert.DeserializeObject<RomSourcesConfig>(File.ReadAllText(SourcesPath)) ?? new RomSourcesConfig()
+            : new RomSourcesConfig();
+        config.Sources ??= new List<RomSource>();
+        config.Sources.RemoveAll(source => source == null);
+        var active = CoreInstaller.GetInstalledCoreIds().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var alreadyPresent = config.Sources.Where(source => source != null)
+            .Select(source => source.Platform).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        bool added = false;
         foreach (RomPlatform platform in RomPlatformCatalog.All)
         {
+            // On upgrades, add missing sources as compatible cores are installed.
+            // Keep every existing user folder and override, including manual entries.
+            if (alreadyPresent.Contains(platform.Id) || !platform.PreferredCores.Any(active.Contains)) continue;
             string folder = Path.Combine(root, platform.FolderName);
             Directory.CreateDirectory(folder);
             config.Sources.Add(new RomSource { Platform = platform.Id, Path = platform.FolderName, Recursive = true });
+            added = true;
         }
-        SaveAtomic(SourcesPath, config);
+        if (!exists || added) SaveAtomic(SourcesPath, config);
         return config;
     }
 
@@ -245,7 +256,7 @@ internal static class RomLibrarySystem
     internal static void SetCaseColor(string romId, Color color)
     {
         RomData item = GetItem(romId);
-        if (item == null) return;
+        if (item == null || !RomArtworkEditor.SupportsCaseColor(item)) return;
         item.CaseColor = "#" + ColorUtility.ToHtmlStringRGB(color);
         RomRegistryFile registry = LoadRegistry();
         RomRegistryRecord record = registry.Records.FirstOrDefault(value => string.Equals(value.Id, romId, StringComparison.OrdinalIgnoreCase));
@@ -332,15 +343,15 @@ internal static class RomLibrarySystem
     {
         string extension = Path.GetExtension(file).TrimStart('.');
         if (platform.Supports(extension)) return new[] { string.Empty };
-        if (!string.Equals(extension, "zip", StringComparison.OrdinalIgnoreCase)) return Array.Empty<string>();
+        if (!platform.ExpandZipEntries || !string.Equals(extension, "zip", StringComparison.OrdinalIgnoreCase))
+            return Array.Empty<string>();
         try
         {
             using ZipArchive archive = ZipFile.OpenRead(file);
             List<string> entries = archive.Entries.Where(entry => entry.Length > 0 && platform.Supports(Path.GetExtension(entry.FullName)))
                 .Select(entry => entry.FullName).ToList();
             List<string> descriptors = entries.Where(entry =>
-                string.Equals(Path.GetExtension(entry), ".cue", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(Path.GetExtension(entry), ".m3u", StringComparison.OrdinalIgnoreCase)).ToList();
+                RomPlatformCatalog.NeedsArchiveCompanions(Path.GetExtension(entry))).ToList();
             return descriptors.Count > 0 ? descriptors : entries;
         }
         catch (Exception ex)

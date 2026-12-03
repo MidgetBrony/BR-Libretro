@@ -10,22 +10,22 @@
   "dependencies": [
     {
       "manifest": "https://raw.githubusercontent.com/MidgetBrony/Boxroom-TV/refs/heads/main/manifest.json",
-      "minimumVersion": "4.0.2-beta.1",
+      "minimumVersion": "4.0.5",
       "required": true
     },
     {
       "manifest": "https://raw.githubusercontent.com/MidgetBrony/BR-MediaAPI/refs/heads/main/manifest.json",
-      "minimumVersion": "1.1.21",
+      "minimumVersion": "1.1.24",
       "required": true
     },
     {
       "manifest": "https://raw.githubusercontent.com/MidgetBrony/ModsPanel/refs/heads/master/manifest.json",
-      "minimumVersion": "2.7.5",
+      "minimumVersion": "2.7.9",
       "required": true
     },
     {
       "manifest": "https://raw.githubusercontent.com/MidgetBrony/SteamGridBox/refs/heads/master/manifest.json",
-      "minimumVersion": "1.5.0",
+      "minimumVersion": "1.5.1",
       "required": true
     }
   ],

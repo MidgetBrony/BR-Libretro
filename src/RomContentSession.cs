@@ -20,7 +20,8 @@ internal sealed class RomContentSession : IDisposable
         var session = new RomContentSession();
         try
         {
-            if (!string.Equals(Path.GetExtension(rom.ContentPath), ".zip", StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(Path.GetExtension(rom.ContentPath), ".zip", StringComparison.OrdinalIgnoreCase) ||
+                (string.IsNullOrWhiteSpace(rom.ArchiveEntry) && RomPlatformCatalog.PassZipIntact(rom.PlatformId)))
             {
                 session.LaunchPath = Path.GetFullPath(rom.ContentPath);
                 return session;
@@ -37,8 +38,7 @@ internal sealed class RomContentSession : IDisposable
             if (selected == null) throw new InvalidDataException($"Archive entry '{rom.ArchiveEntry}' is missing.");
 
             string extension = Path.GetExtension(selected.FullName);
-            bool descriptor = string.Equals(extension, ".cue", StringComparison.OrdinalIgnoreCase) ||
-                              string.Equals(extension, ".m3u", StringComparison.OrdinalIgnoreCase);
+            bool descriptor = RomPlatformCatalog.NeedsArchiveCompanions(extension);
             if (descriptor)
             {
                 foreach (ZipArchiveEntry entry in archive.Entries)

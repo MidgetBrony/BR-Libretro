@@ -1,6 +1,6 @@
 # BR-Libretro
 
-> **Experimental:** 0.6.36 replaces the earlier Steam/Custom Game media format. Old game-case placements are not migrated.
+> **Experimental:** 0.6.37 replaces the earlier Steam/Custom Game media format. Old game-case placements are not migrated.
 
 BR-Libretro is an in-process Libretro frontend for BOXROOM. ROMs are registered as first-class BR-MediaAPI media with their own stable identities, physical objects, shelves, held/inspect presentation, and room persistence. RetroArch is not required or launched.
 
@@ -44,9 +44,9 @@ The console ROM manager presents a searchable, paged ROM list. Selecting a ROM e
 }
 ```
 
-Built-in platform IDs are `nes`, `snes`, `genesis`, `gb`, `gbc`, `gba`, `psx`, and `doom`.
+[See the full platform, core, accepted file extension, and presentation matrix.](PLATFORM_SUPPORT.md) Coverage is configured, not a guarantee of in-game compatibility. On upgrade, installing a mapped core adds missing default sources without replacing existing paths.
 
-Direct ROMs, CUE/M3U playlists, CHD/PBP images and platform-valid ZIP entries are discovered. ZIP files are inspected using the platform assigned to their source folder; a ZIP is never assigned a platform merely because it is an archive. Multiple ROM entries become separate media items. CUE/M3U descriptors take priority over their referenced tracks.
+Direct ROMs, CUE/M3U playlists, CHD/PBP images and platform-valid ZIP entries are discovered. ZIP files are handled using their assigned source platform. DOS, arcade, and other platforms that accept whole ZIPs send them directly to the core. On other platforms, compatible entries can become separate ROMs; optical and playlist descriptors take priority within an archive and keep the companion files.
 
 `config\rom-registry.json` holds permanent generated media IDs, fingerprints and optional per-ROM core overrides. Rescanning reuses identities by location first and content fingerprint second, allowing ordinary file moves and renames without changing shelf identity. Duplicate content is registered once. Do not casually delete this registry after creating rooms.
 
@@ -60,9 +60,11 @@ Cover art may be placed beside a ROM/archive as `<name>.png`, `<name>.jpg`, `<na
 
 ## Physical media
 
-NES and SNES use the included cartridge models and generated artwork labels. Genesis and handheld platforms currently use native ROM cartridge props; disc platforms use disc props. Physical format is selected from the platform, never from the chosen core.
+NES, SNES, and Genesis use included cartridge models with generated artwork labels. Handheld platforms use their existing retail boxes. PlayStation uses the native closed BOXROOM CD case, and Doom uses the native closed BOXROOM game case. Both retain ROM-specific placement, saves, and launch behavior. Physical format is selected from the platform, never from the chosen core.
 
-`config\rom-presentation.json` controls the NES/SNES GLB model transforms. The SNES cartridge mesh is adapted from "Super Mario World Game Cartridge" by Laser Design under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Full attribution is in `THIRD_PARTY_NOTICES.md`; builds containing it are for noncommercial distribution only.
+`config\rom-presentation.json` can define a GLB override for any platform ID. An enabled override takes precedence over the platform default and can opt out of generated cover artwork with `UseGameArtwork: false`. Missing or failed overrides use the native game case. With no enabled override, platforms take their listed default. PlayStation 2/3/Portable, GameCube, Wii, Wii U, Xbox, and Xbox 360 are disc-based but use the native closed game case, not the CD jewel case or floppy prop. PlayStation 1 and the other CD-case entries keep the native CD jewel case. These choices never affect core selection or ROM identity.
+
+The supplied NES, SNES, and Genesis configurations select their built-in cartridge models. The SNES cartridge mesh is adapted from "Super Mario World Game Cartridge" by Laser Design under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Full attribution is in `THIRD_PARTY_NOTICES.md`; builds containing it are for noncommercial distribution only.
 
 ## Playing
 
@@ -71,13 +73,13 @@ NES and SNES use the included cartridge models and generated artwork labels. Gen
 3. Spawn a ROM from the ROM Box or media browser, hold it, look at a supported TV, and interact.
 4. Boxroom-TV owns F2: tap it to return to the room, look at the claimed screen and tap F2 to focus again, or hold F2 to stop the game.
 
-The core resolver uses, in order: the ROM/source override, the configured extension mapping, and installed platform-preferred cores. It never parses an external emulator command line.
+The resolver tries the ROM or platform override, then a valid extension mapping, then installed platform cores that advertise the selected format. Shared extensions such as `.chd` and `.zip` cannot route a ROM to a core listed only for a different platform. It never parses an external emulator command line.
 
 Keyboard player-one defaults are arrows, Z/B, X/A, A/Y, S/X, Enter/Start, and Right Shift/Select. The first gamepad is mapped as a full 16-button Libretro joypad. Input bindings and core installation, updating, and uninstallation are available in BR-Libretro's Mods settings. Installing or uninstalling a core refreshes compatible console tabs immediately. Uninstalling keeps ROMs, saves, BIOS files, mappings, and per-console/per-ROM choices so they work again if the core is reinstalled.
 
 ## Core manager how-to
 
-Open **Settings > Mods > BR-Libretro > Libretro core manager**. Recommended Cores contains the curated defaults; Browse All Official Cores loads Libretro's Windows x64 catalogue; Installed Cores lists everything currently present in the core folder.
+Open **Settings > Mods > BR-Libretro > Libretro core manager**. Recommended Cores contains the curated defaults; Search and Install Cores opens Libretro's official Windows x64 catalogue; Installed Cores lists everything currently present in the core folder. Search by console (such as PSX or PS1), core name, or file extension (such as .chd), then press Enter or select Search. Enter requires ModsPanel with text-submit support; the Search button works with older versions. Results show their built-in BOXROOM console links; a listed core is not necessarily installed or runtime-tested.
 
 - Select an uninstalled core and choose **Install core**. When the first compatible core for a console becomes available, that console tab appears immediately.
 - Select an installed core and choose **Update core** to replace it with the latest official build. The previous DLL is backed up.

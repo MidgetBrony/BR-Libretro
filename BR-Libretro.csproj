@@ -8,9 +8,9 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <AssemblyName>BR_Libretro</AssemblyName>
     <RootNamespace>BR_Libretro</RootNamespace>
-    <AssemblyVersion>0.6.36.0</AssemblyVersion>
-    <FileVersion>0.6.36.0</FileVersion>
-    <Version>0.6.36</Version>
+    <AssemblyVersion>0.6.37.0</AssemblyVersion>
+    <FileVersion>0.6.37.0</FileVersion>
+    <Version>0.6.37</Version>
     <NoWarn>$(NoWarn);CS0649</NoWarn>
     <DeployToGame Condition="'$(DeployToGame)' == ''">false</DeployToGame>
   </PropertyGroup>
@@ -19,6 +19,10 @@
     <Compile Include="vendor\SK.Libretro\Scripts\**\*.cs" />
     <EmbeddedResource Include="assets\nes_cartridge.glb" LogicalName="BR_Libretro.Assets.nes_cartridge.glb" />
     <EmbeddedResource Include="assets\snes_cartridge.glb" LogicalName="BR_Libretro.Assets.snes_cartridge.glb" />
+    <EmbeddedResource Include="assets\genesis_cartridge.glb" LogicalName="BR_Libretro.Assets.genesis_cartridge.glb" />
+    <EmbeddedResource Include="assets\genesis_cartridge_runtime.png" LogicalName="BR_Libretro.Assets.genesis_cartridge_runtime.png" />
+    <None Include="assets\genesis_cartridge_label_template.png" Pack="true" PackagePath="templates\genesis_cartridge_label_template.png" />
+    <None Include="assets\genesis_cartridge_SOURCE.txt" Pack="true" PackagePath="licenses\genesis_cartridge_SOURCE.txt" />
     <EmbeddedResource Include="assets\snes_cartridge_ATTRIBUTION.txt" LogicalName="BR_Libretro.Assets.snes_cartridge_ATTRIBUTION.txt" />
     <EmbeddedResource Include="assets\gameboy_box_frame.png" LogicalName="BR_Libretro.Assets.gameboy_box_frame.png" />
     <EmbeddedResource Include="assets\gameboy_color_box_frame.png" LogicalName="BR_Libretro.Assets.gameboy_color_box_frame.png" />

@@ -8,7 +8,8 @@ internal static class RomCaseColorReadPatch
 {
     private static void Postfix(BoxInspector __instance, ref Color __result)
     {
-        if (__instance?.heldMediaInfo is RomData item && RomMediaVisual.TryGetCaseColor(item, out Color color))
+        if (__instance?.heldMediaInfo is RomData item && RomArtworkEditor.SupportsCaseColor(item) &&
+            RomMediaVisual.TryGetCaseColor(item, out Color color))
             __result = color;
     }
 }
@@ -18,7 +19,7 @@ internal static class RomCaseColorWritePatch
 {
     private static void Postfix(BoxInspector __instance, Color tint)
     {
-        if (__instance?.heldMediaInfo is RomData item)
+        if (__instance?.heldMediaInfo is RomData item && RomArtworkEditor.SupportsCaseColor(item))
             RomLibrarySystem.SetCaseColor(item.Id, tint);
     }
 }

@@ -22,6 +22,7 @@ internal static class RomArtworkEditor
     private static readonly HashSet<GameObject> HiddenButtons = new();
     private static readonly FieldInfo OptionsPanelField = AccessTools.Field(typeof(Menu_Inspect), "optionsPanel");
     private static readonly FieldInfo OpenButtonTrackerField = AccessTools.Field(typeof(Menu_Inspect), "m_OpenButtonTracker");
+    private static readonly FieldInfo ColourPickerField = AccessTools.Field(typeof(Menu_Inspect), "colourPicker");
     private static string activeRomId;
     private static RomData inspectedRom;
     private static Menu_Inspect inspectorMenu;
@@ -34,6 +35,10 @@ internal static class RomArtworkEditor
         BoxInspector inspector = UnityEngine.Object.FindFirstObjectByType<BoxInspector>();
         return inspector?.heldMediaInfo as RomData;
     }
+
+    internal static bool SupportsCaseColor(RomData item) =>
+        item != null && RomPlatformCatalog.TryGet(item.PlatformId, out RomPlatform platform) &&
+        platform.PhysicalFormat != RomPhysicalFormat.GenesisCartridge;
 
     internal static void Tick()
     {
@@ -69,6 +74,8 @@ internal static class RomArtworkEditor
         }
         bool supportsBoxLogo = RomPlatformCatalog.TryGet(item.PlatformId, out RomPlatform platform) &&
             platform.PhysicalFormat == RomPhysicalFormat.HandheldCartridge;
+        if (!SupportsCaseColor(item) && ColourPickerField?.GetValue(menu) is Component colourPicker)
+            HideObject(colourPicker.gameObject);
 
         // Main.unity owns these as direct optionsPanel children. Targeting the
         // serialized controls avoids touching unrelated localized UI text.
@@ -190,6 +197,13 @@ internal static class RomArtworkEditor
         HiddenButtons.Add(button.gameObject);
         button.gameObject.SetActive(false);
     }
+
+    private static void HideObject(GameObject value)
+    {
+        if (value == null) return;
+        HiddenButtons.Add(value);
+        value.SetActive(false);
+    }
 }
 
 [HarmonyPatch(typeof(Menu_Inspect), "OnPreShow")]
@@ -254,6 +268,7 @@ internal static class RomInspectorGetColourPatch
     {
         RomData item = RomArtworkEditor.CurrentRom();
         if (item == null) return true;
+        if (!RomArtworkEditor.SupportsCaseColor(item)) { __result = Color.white; return false; }
         __result = RomMediaVisual.TryGetCaseColor(item, out Color color) ? color : Color.white;
         return false;
     }
@@ -266,6 +281,7 @@ internal static class RomInspectorSetColourPatch
     {
         RomData item = RomArtworkEditor.CurrentRom();
         if (item == null) return true;
+        if (!RomArtworkEditor.SupportsCaseColor(item)) return false;
         RomLibrarySystem.SetCaseColor(item.Id, tint);
         return false;
     }

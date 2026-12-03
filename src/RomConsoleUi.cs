@@ -45,7 +45,9 @@ internal static class RomConsoleUi
                 .AddButton("core-installer", "Install and manage Libretro cores", "CORES", CoreInstaller.OpenMenu)
                 .AddButton("configure-inputs", "ROM keyboard / gamepad bindings", "CONTROLS", InputBindings.OpenMenu)
                 .AddButton("refresh", "Rescan this and all console folders", "REFRESH", RomLibrarySystem.Reload)
-                .AddLabel("help", "Physical media follows the console. Core choices only affect emulation.");
+                .AddLabel("help", platform.Experimental
+                    ? "Experimental core path. Graphics, input, and BIOS setup still need in-game testing."
+                    : "Physical media follows the console. Core choices only affect emulation.");
             var definition = new MediaLibraryGroupDefinition
             {
                 Key = platform.Id,
@@ -71,7 +73,7 @@ internal static class RomConsoleUi
         if (platform.PreferredCores.Any(installed.Contains)) return true;
         if (coreMap?.Extensions == null) return false;
         return platform.Extensions.Any(extension =>
-            coreMap.Extensions.TryGetValue(extension, out string mapped) && installed.Contains(mapped));
+            coreMap.TryGetMappedCore(platform, extension, out string mapped) && installed.Contains(mapped));
     }
 
     internal static void Dispose()
@@ -170,6 +172,7 @@ internal static class RomConsoleUi
         "gbc" => "GBC",
         "gba" => "GBA",
         "gb" => "GB",
-        _ => platform.Id.ToUpperInvariant()
+        "nes" or "snes" or "doom" => platform.Id.ToUpperInvariant(),
+        _ => platform.FolderName
     };
 }

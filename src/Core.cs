@@ -13,7 +13,7 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: MelonInfo(typeof(BR_Libretro.Core), "BR-Libretro", "0.6.36", "MidgetBrony")]
+[assembly: MelonInfo(typeof(BR_Libretro.Core), "BR-Libretro", "0.6.37", "MidgetBrony")]
 [assembly: MelonGame("NestedLoop", "BOXROOM")]
 [assembly: MelonAdditionalDependencies("Boxroom_TV", "ModsPanel", "BR_MediaAPI")]
 
@@ -103,12 +103,12 @@ public sealed class Core : MelonMod
     {
         InputBindings.UpdateCapture();
         RomArtworkEditor.Tick();
-        interaction ??= UnityEngine.Object.FindFirstObjectByType<PlayerInteractionTool>();
-        RomLifecycleDiagnostics.Poll(interaction);
+        PlayerInteractionTool tool = GetInteractionTool();
+        RomLifecycleDiagnostics.Poll(tool);
         UpdateLaunchHint();
         PlayerInputContext context = Singleton<InputManager>.Instance?.CurrentPlayerInputContext;
         bool primary = (context != null && context.PrimaryPressedThisFrame) || Input.GetKeyDown(KeyCode.E);
-        if (primary && !primaryWasPressed && runtime == null) TryStart(interaction?.CurrentHeldMediaItem as RomData);
+        if (primary && !primaryWasPressed && runtime == null) TryStart(tool?.CurrentHeldMediaItem as RomData);
         primaryWasPressed = primary;
 
         if (runtime == null) return;
@@ -138,9 +138,18 @@ public sealed class Core : MelonMod
         }
     }
 
+    private PlayerInteractionTool GetInteractionTool()
+    {
+        // Unity objects can compare equal to null after their native object is
+        // destroyed, even though the managed reference is still non-null.
+        if (interaction == null)
+            interaction = UnityEngine.Object.FindFirstObjectByType<PlayerInteractionTool>();
+        return interaction != null ? interaction : null;
+    }
+
     private void UpdateLaunchHint()
     {
-        RomData game = interaction?.CurrentHeldMediaItem as RomData;
+        RomData game = GetInteractionTool()?.CurrentHeldMediaItem as RomData;
         bool available = runtime == null && !ModsUi.IsMenuOpen && game != null &&
                          coreMap?.TryResolve(game, out _) == true && HasLookedAtDisplay();
         if (available)
@@ -158,7 +167,7 @@ public sealed class Core : MelonMod
 
     private bool HasLookedAtDisplay()
     {
-        PlacementTag tag = interaction?.LookingAtPlaceableTag;
+        PlacementTag tag = GetInteractionTool()?.LookingAtPlaceableTag;
         GameImagePainter painter = tag?.GetComponent<GameImagePainter>()
                                    ?? tag?.GetComponentInChildren<GameImagePainter>(true);
         if (painter != null && tag != null) return true;
@@ -181,7 +190,7 @@ public sealed class Core : MelonMod
 
     private void TryStart(RomData game)
     {
-        PlacementTag tag = interaction?.LookingAtPlaceableTag;
+        PlacementTag tag = GetInteractionTool()?.LookingAtPlaceableTag;
         if (game == null) return;
 
         GameImagePainter painter = tag?.GetComponent<GameImagePainter>()
@@ -392,6 +401,8 @@ public sealed class Core : MelonMod
 
     public override void OnSceneWasLoaded(int buildIndex, string sceneName)
     {
+        interaction = null;
+        ClearLaunchHint();
         RomLifecycleDiagnostics.RecordAll("SceneLoaded.BEFORE-RESET", $"build={buildIndex} scene={sceneName}");
         RomLibrarySystem.ResetTracking();
         RomLifecycleDiagnostics.RecordAll("SceneLoaded.AFTER-RESET", $"build={buildIndex} scene={sceneName}");

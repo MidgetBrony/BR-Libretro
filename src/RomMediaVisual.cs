@@ -19,7 +19,7 @@ internal sealed class RomMediaVisual : MonoBehaviour
     {
         private static readonly string[] Properties = { "_MainTex", "_BaseMap", "_BaseColorTexture" };
         private readonly Material material;
-        private readonly Texture artwork;
+        private Texture artwork;
         private readonly Dictionary<string, Texture> originals = new(StringComparer.Ordinal);
 
         internal EmbeddedArtworkBinding(Material target, Texture replacement)
@@ -36,9 +36,12 @@ internal sealed class RomMediaVisual : MonoBehaviour
             foreach (KeyValuePair<string, Texture> entry in originals)
                 material.SetTexture(entry.Key, visible ? artwork : entry.Value);
         }
+
+        internal void SetArtwork(Texture replacement) => artwork = replacement;
     }
 
     private static readonly Dictionary<string, Task<GltfImport>> Imports = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> ModelWarnings = new(StringComparer.OrdinalIgnoreCase);
     private static readonly SemaphoreSlim InstantiationGate = new(1, 1);
     private static readonly FieldInfo CurrentMediaPlacementField = typeof(PlayerInteractionTool)
         .GetField("currentMediaPlacement", BindingFlags.Instance | BindingFlags.NonPublic);
@@ -57,6 +60,8 @@ internal sealed class RomMediaVisual : MonoBehaviour
     private RomData currentItem;
     private RomVisualUsage currentUsage;
     private RomPresentation currentDefinition;
+    private RomPhysicalFormat? currentModelFormat;
+    private RomNativeCaseVisual nativeCase;
     private Material caseMaterial;
     private readonly List<Material> caseMaterials = new();
     private readonly List<EmbeddedArtworkBinding> embeddedArtwork = new();
@@ -69,12 +74,18 @@ internal sealed class RomMediaVisual : MonoBehaviour
         Clear();
         currentItem = item;
         currentUsage = usage;
-        if (item == null || !RomPlatformCatalog.TryGet(item.PlatformId, out RomPlatform platform)) return;
-        int token = generation;
+        if (item == null) return;
+        RomPlatformCatalog.TryGet(item.PlatformId, out RomPlatform platform);
+        presentations ??= RomPresentationMap.Load();
+        RomPresentation model = presentations.FindModelOverride(item.PlatformId);
+        if (model == null)
+        {
+            CreateProcedural(item, platform, RomPresentationMap.DefaultFormat(platform), usage);
+            return;
+        }
+
         loadCancellation = new CancellationTokenSource();
-        if (platform.PhysicalFormat is RomPhysicalFormat.NesCartridge or RomPhysicalFormat.SnesCartridge)
-            LoadModel(item, platform, usage, token, loadCancellation.Token);
-        else CreateProcedural(item, platform, usage);
+        LoadModel(item, platform, model, usage, generation, loadCancellation.Token);
     }
 
     internal void SetLayoutAnchor(Renderer renderer) => layoutAnchor = renderer;
@@ -83,9 +94,14 @@ internal sealed class RomMediaVisual : MonoBehaviour
     {
         currentItem = null;
         currentDefinition = null;
+        currentModelFormat = null;
+        if (nativeCase != null && currentUsage == RomVisualUsage.Loose)
+            RomPhysicalMedia.ResetLooseCollider(GetComponent<BoxCollider>());
+        nativeCase = null;
         caseMaterial = null;
         caseMaterials.Clear();
         embeddedArtwork.Clear();
+        currentCaseColor = Color.white;
         appliedPlacementTurn = float.NaN;
         generation++;
         loadCancellation?.Cancel();
@@ -129,8 +145,11 @@ internal sealed class RomMediaVisual : MonoBehaviour
     {
         if (item != null)
         {
+            if (RomPlatformCatalog.TryGet(item.PlatformId, out RomPlatform platform) &&
+                platform.PhysicalFormat == RomPhysicalFormat.GenesisCartridge)
+            { color = Color.white; return true; }
             foreach (RomMediaVisual visual in FindObjectsByType<RomMediaVisual>(FindObjectsInactive.Include, FindObjectsSortMode.None))
-                if (visual?.currentItem != null && string.Equals(visual.currentItem.Id, item.Id, StringComparison.OrdinalIgnoreCase) && visual.caseMaterial != null)
+                if (visual?.currentItem != null && string.Equals(visual.currentItem.Id, item.Id, StringComparison.OrdinalIgnoreCase) && (visual.caseMaterial != null || visual.nativeCase != null))
                 { color = visual.currentCaseColor; return true; }
             if (!string.IsNullOrWhiteSpace(item.CaseColor) && ColorUtility.TryParseHtmlString(item.CaseColor, out color)) return true;
         }
@@ -141,6 +160,11 @@ internal sealed class RomMediaVisual : MonoBehaviour
     internal void SetArtworkVisible(bool visible)
     {
         artworkVisible = visible;
+        if (nativeCase != null)
+        {
+            nativeCase.SetArtworkVisible(visible);
+            return;
+        }
         if (content == null) return;
         foreach (EmbeddedArtworkBinding binding in embeddedArtwork) binding.SetVisible(visible);
         foreach (Renderer renderer in content.GetComponentsInChildren<Renderer>(true))
@@ -169,43 +193,61 @@ internal sealed class RomMediaVisual : MonoBehaviour
         if (prop?.MediaItem is RomData item) Apply(item, RomVisualUsage.Loose);
     }
 
-    private async void LoadModel(RomData item, RomPlatform platform, RomVisualUsage usage, int token, CancellationToken cancellationToken)
+    private bool IsCurrentLoad(int token, CancellationToken cancellationToken) =>
+        this != null && token == generation && !cancellationToken.IsCancellationRequested;
+
+    private async void LoadModel(RomData item, RomPlatform platform, RomPresentation definition, RomVisualUsage usage,
+        int token, CancellationToken cancellationToken)
     {
         GameObject candidate = null;
         bool gateHeld = false;
         try
         {
-            presentations ??= RomPresentationMap.Load();
-            if (!presentations.Platforms.TryGetValue(platform.Id, out RomPresentation definition))
-                definition = platform.PhysicalFormat == RomPhysicalFormat.SnesCartridge ? RomPresentation.SnesCartridge() : RomPresentation.NesCartridge();
+            if (string.IsNullOrWhiteSpace(definition.Model))
+                throw new InvalidOperationException("No model was set for the enabled override.");
             string path = Path.IsPathRooted(definition.Model) ? definition.Model : Path.Combine(DataPaths.Models, definition.Model);
             GltfImport import = await GetImport(path);
-            if (cancellationToken.IsCancellationRequested || this == null || token != generation || import == null) return;
-            candidate = new GameObject(platform.DisplayName + " Cartridge");
+            if (!IsCurrentLoad(token, cancellationToken)) return;
+            if (import == null) throw new InvalidOperationException("The model importer returned no model.");
+            candidate = new GameObject((platform?.DisplayName ?? "ROM") + " Custom Model");
             candidate.AddComponent<RomVisualContentMarker>();
             candidate.SetActive(false);
             await InstantiationGate.WaitAsync(cancellationToken);
             gateHeld = true;
-            await import.InstantiateMainSceneAsync(candidate.transform, cancellationToken);
+            bool instantiated = await import.InstantiateMainSceneAsync(candidate.transform, cancellationToken);
             InstantiationGate.Release();
             gateHeld = false;
-            if (cancellationToken.IsCancellationRequested || this == null || token != generation) return;
+            if (!IsCurrentLoad(token, cancellationToken)) return;
+            if (!instantiated || candidate.GetComponentInChildren<Renderer>(true) == null)
+                throw new InvalidOperationException("The model has no rendered scene.");
             candidate.transform.SetParent(transform, false);
             content = candidate;
             candidate = null;
             currentDefinition = definition;
+            currentModelFormat = BuiltInArtworkFormat(definition.Model);
             CaptureCaseMaterials(content.transform, definition);
-            ApplyArtwork(item, definition, platform.PhysicalFormat);
+            if (definition.UseGameArtwork)
+                ApplyArtwork(item, definition, currentModelFormat ?? RomPhysicalFormat.Cartridge);
             ConfigureModel(content.transform, definition, usage);
-            if (!string.IsNullOrWhiteSpace(item.CaseColor) &&
+            if (currentModelFormat != RomPhysicalFormat.GenesisCartridge &&
+                !string.IsNullOrWhiteSpace(item.CaseColor) &&
                 ColorUtility.TryParseHtmlString(item.CaseColor, out Color savedColor))
                 ApplyCaseColor(savedColor);
             SetLayer(content.transform, gameObject.layer);
             content.SetActive(visible);
             RefreshPlacementPreviewMaterials();
         }
-        catch (OperationCanceledException) { }
-        catch (Exception ex) { MelonLogger.Error($"Could not create physical media for '{item.DisplayName}': {ex}"); }
+        catch (Exception ex)
+        {
+            if (!IsCurrentLoad(token, cancellationToken)) return;
+            if (ModelWarnings.Add(definition.Model ?? string.Empty))
+                MelonLogger.Warning($"Could not use ROM model '{definition.Model}'; using the native game case: {ex.Message}");
+            if (candidate != null) { Destroy(candidate); candidate = null; }
+            Clear();
+            currentItem = item;
+            currentUsage = usage;
+            CreateProcedural(item, platform, RomPhysicalFormat.NativeGameCase, usage);
+        }
         finally
         {
             if (gateHeld) InstantiationGate.Release();
@@ -260,6 +302,26 @@ internal sealed class RomMediaVisual : MonoBehaviour
         if (bytes == null || bytes.Length == 0) return;
         artwork = new Texture2D(2, 2, TextureFormat.RGBA32, true);
         if (!artwork.LoadImage(bytes)) return;
+        if (format == RomPhysicalFormat.GenesisCartridge)
+        {
+            generatedLabel = GenesisCartridgeTexture.Create(artwork, item.DisplayName);
+            if (generatedLabel == null) return;
+            foreach (Renderer renderer in content.GetComponentsInChildren<Renderer>(true))
+            foreach (Material material in renderer.materials)
+            {
+                if (material == null) continue;
+                embeddedArtwork.Add(new EmbeddedArtworkBinding(material, generatedLabel));
+                if (material.HasProperty("_Color")) material.SetColor("_Color", Color.white);
+                if (material.HasProperty("_BaseColor")) material.SetColor("_BaseColor", Color.white);
+                material.color = Color.white;
+                material.mainTexture = generatedLabel;
+                SetTexture(material, "_MainTex", generatedLabel);
+                SetTexture(material, "_BaseMap", generatedLabel);
+                SetTexture(material, "_BaseColorTexture", generatedLabel);
+            }
+            foreach (EmbeddedArtworkBinding binding in embeddedArtwork) binding.SetVisible(artworkVisible);
+            return;
+        }
         Renderer labelRenderer = null;
         if (format == RomPhysicalFormat.SnesCartridge)
         {
@@ -290,11 +352,11 @@ internal sealed class RomMediaVisual : MonoBehaviour
         foreach (Material material in labelRenderer.materials)
         {
             if (material == null || material.name.IndexOf(definition.LabelMaterial ?? string.Empty, StringComparison.OrdinalIgnoreCase) < 0) continue;
-            if (format == RomPhysicalFormat.NesCartridge) embeddedArtwork.Add(new EmbeddedArtworkBinding(material, label));
+            if (format != RomPhysicalFormat.SnesCartridge) embeddedArtwork.Add(new EmbeddedArtworkBinding(material, label));
             material.mainTexture = label;
             SetTexture(material, "_MainTex", label); SetTexture(material, "_BaseMap", label); SetTexture(material, "_BaseColorTexture", label);
         }
-        if (format == RomPhysicalFormat.NesCartridge)
+        if (format != RomPhysicalFormat.SnesCartridge)
         {
             foreach (EmbeddedArtworkBinding binding in embeddedArtwork) binding.SetVisible(artworkVisible);
         }
@@ -305,32 +367,39 @@ internal sealed class RomMediaVisual : MonoBehaviour
         }
     }
 
-    private void CreateProcedural(RomData item, RomPlatform platform, RomVisualUsage usage)
+    private static RomPhysicalFormat? BuiltInArtworkFormat(string model) => Path.GetFileName(model)?.ToLowerInvariant() switch
     {
-        content = new GameObject(platform.DisplayName + " Media");
+        "nes_cartridge.glb" => RomPhysicalFormat.NesCartridge,
+        "snes_cartridge.glb" => RomPhysicalFormat.SnesCartridge,
+        "genesis_cartridge.glb" => RomPhysicalFormat.GenesisCartridge,
+        _ => null
+    };
+
+    private void CreateProcedural(RomData item, RomPlatform platform, RomPhysicalFormat format, RomVisualUsage usage)
+    {
+        content = new GameObject((platform?.DisplayName ?? "ROM") + " Media");
         content.AddComponent<RomVisualContentMarker>();
         content.transform.SetParent(transform, false);
         content.SetActive(visible);
-        if (platform.PhysicalFormat == RomPhysicalFormat.HandheldCartridge)
+        if (format == RomPhysicalFormat.HandheldCartridge)
         {
             CreateHandheldRetailBox(item, platform, usage);
             return;
         }
-        PrimitiveType shape = platform.PhysicalFormat == RomPhysicalFormat.Disc ? PrimitiveType.Cylinder : PrimitiveType.Cube;
-        GameObject body = GameObject.CreatePrimitive(shape);
-        body.name = platform.PhysicalFormat == RomPhysicalFormat.Disc ? "Disc" : "Cartridge";
+        if (format == RomPhysicalFormat.NativeCdCase && TryCreateNativeCase(item, RomPhysicalFormat.NativeCdCase, usage))
+            return;
+        if (TryCreateNativeCase(item, RomPhysicalFormat.NativeGameCase, usage))
+            return;
+
+        // Last resort for a BOXROOM build without accessible native case assets.
+        GameObject body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        body.name = "Fallback Game Case";
         body.transform.SetParent(content.transform, false);
         Collider childCollider = body.GetComponent<Collider>(); if (childCollider != null) Destroy(childCollider);
-        body.transform.localScale = platform.PhysicalFormat switch
-        {
-            RomPhysicalFormat.Disc => new Vector3(0.065f, 0.002f, 0.065f),
-            RomPhysicalFormat.HandheldCartridge => new Vector3(0.065f, 0.075f, 0.012f),
-            _ => new Vector3(0.13f, 0.085f, 0.018f)
-        };
-        body.transform.localRotation = platform.PhysicalFormat == RomPhysicalFormat.Disc ? Quaternion.Euler(90f, 0f, 0f) : Quaternion.identity;
+        body.transform.localScale = new Vector3(0.13f, 0.18f, 0.025f);
         Renderer bodyRenderer = body.GetComponent<Renderer>();
         bodyRenderer.material = new Material(Shader.Find("Standard")); generated.Add(bodyRenderer.material);
-        bodyRenderer.material.color = platform.PhysicalFormat == RomPhysicalFormat.Disc ? new Color(0.75f, 0.78f, 0.82f) : new Color(0.12f, 0.12f, 0.12f);
+        bodyRenderer.material.color = new Color(0.12f, 0.12f, 0.12f);
         caseMaterial = bodyRenderer.material;
         caseMaterials.Add(bodyRenderer.material);
         currentCaseColor = bodyRenderer.material.color;
@@ -346,16 +415,95 @@ internal sealed class RomMediaVisual : MonoBehaviour
                 label.name = "ROM Artwork";
                 Collider labelCollider = label.GetComponent<Collider>(); if (labelCollider != null) Destroy(labelCollider);
                 label.transform.SetParent(content.transform, false);
-                label.transform.localScale = platform.PhysicalFormat == RomPhysicalFormat.Disc ? new Vector3(0.085f, 0.085f, 1f) : new Vector3(0.09f, 0.06f, 1f);
-                label.transform.localPosition = platform.PhysicalFormat == RomPhysicalFormat.Disc ? new Vector3(0f, 0f, -0.0021f) : new Vector3(0f, 0f, -0.0091f);
+                label.transform.localScale = new Vector3(0.125f, 0.175f, 1f);
+                label.transform.localPosition = new Vector3(0f, 0f, -0.013f);
                 Renderer renderer = label.GetComponent<Renderer>();
                 renderer.material = new Material(Shader.Find("Unlit/Texture")); generated.Add(renderer.material);
                 renderer.material.mainTexture = artwork;
                 renderer.enabled = artworkVisible;
             }
         }
-        content.transform.localRotation = usage == RomVisualUsage.Loose ? Quaternion.Euler(90f, 0f, 0f) : Quaternion.identity;
+        ConfigureProcedural(content.transform, usage);
         SetLayer(content.transform, gameObject.layer);
+    }
+
+    private bool TryCreateNativeCase(RomData item, RomPhysicalFormat format, RomVisualUsage usage)
+    {
+        var attempt = new GameObject("Native Case Visual");
+        attempt.transform.SetParent(content.transform, false);
+        try
+        {
+            byte[] bytes = item.CoverArtBytes;
+            if (bytes != null && bytes.Length > 0)
+            {
+                artwork = new Texture2D(2, 2, TextureFormat.RGBA32, true);
+                if (!artwork.LoadImage(bytes)) { Destroy(artwork); artwork = null; }
+            }
+
+            nativeCase = RomNativeCaseVisual.Create(attempt.transform, format, item.DisplayName, artwork);
+            if (nativeCase == null) return false;
+
+            currentCaseColor = nativeCase.CaseColor;
+            if (!string.IsNullOrWhiteSpace(item.CaseColor) && ColorUtility.TryParseHtmlString(item.CaseColor, out Color savedColor))
+                ApplyCaseColor(savedColor);
+            nativeCase.SetArtworkVisible(artworkVisible);
+            ConfigureNativeCase(usage);
+            SetLayer(content.transform, gameObject.layer);
+            RefreshPlacementPreviewMaterials();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            nativeCase = null;
+            if (ModelWarnings.Add("native:" + format))
+                MelonLogger.Warning($"Could not create stock ROM case '{format}': {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            if (nativeCase == null)
+            {
+                attempt.SetActive(false);
+                Destroy(attempt);
+                if (artwork != null) Destroy(artwork);
+                artwork = null;
+                content.transform.localPosition = Vector3.zero;
+                content.transform.localRotation = Quaternion.identity;
+                if (usage == RomVisualUsage.Loose) RomPhysicalMedia.ResetLooseCollider(GetComponent<BoxCollider>());
+            }
+        }
+    }
+
+    private void ConfigureNativeCase(RomVisualUsage usage)
+    {
+        Transform model = content.transform;
+        Renderer[] body = { nativeCase.Renderer };
+        if (usage is RomVisualUsage.Shelf or RomVisualUsage.SourceBox)
+        {
+            // The stock shelf case already has the native orientation for the slot.
+            if (layoutAnchor != null)
+            {
+                model.localPosition += RelativeBounds(transform, new[] { layoutAnchor }).center -
+                    RelativeBounds(transform, body).center;
+                model.position += Vector3.up * (layoutAnchor.bounds.min.y - nativeCase.Renderer.bounds.min.y);
+            }
+            return;
+        }
+
+        Quaternion source = Quaternion.LookRotation(nativeCase.Front, nativeCase.Up);
+        Quaternion target = usage == RomVisualUsage.Loose
+            ? Quaternion.LookRotation(Vector3.up, Vector3.forward)
+            : Quaternion.LookRotation(Vector3.back, Vector3.up);
+        model.localRotation = target * Quaternion.Inverse(source);
+        Bounds bounds = RelativeBounds(transform, body);
+        model.localPosition -= bounds.center;
+        if (usage != RomVisualUsage.Loose) return;
+        model.localPosition += Vector3.up * bounds.extents.y;
+        if (GetComponent<BoxCollider>() is BoxCollider collider && collider != null)
+        {
+            collider.center = Vector3.up * bounds.extents.y;
+            collider.size = bounds.size;
+        }
     }
 
     private void CreateHandheldRetailBox(RomData item, RomPlatform platform, RomVisualUsage usage)
@@ -540,7 +688,17 @@ internal sealed class RomMediaVisual : MonoBehaviour
 
     private void ApplyCaseColor(Color color)
     {
+        if (currentModelFormat == RomPhysicalFormat.GenesisCartridge)
+        {
+            currentCaseColor = Color.white;
+            return;
+        }
         currentCaseColor = color;
+        if (nativeCase != null)
+        {
+            nativeCase.SetCaseColor(color);
+            return;
+        }
         foreach (Material material in caseMaterials)
         {
             if (material == null) continue;
@@ -595,10 +753,16 @@ internal sealed class RomMediaVisual : MonoBehaviour
         }
     }
 
-    private static Task<GltfImport> GetImport(string path)
+    private static async Task<GltfImport> GetImport(string path)
     {
         if (!Imports.TryGetValue(path, out Task<GltfImport> task)) { task = LoadImport(path); Imports[path] = task; }
-        return task;
+        try { return await task; }
+        catch
+        {
+            if (Imports.TryGetValue(path, out Task<GltfImport> cached) && ReferenceEquals(cached, task))
+                Imports.Remove(path);
+            throw;
+        }
     }
     private static async Task<GltfImport> LoadImport(string path)
     {

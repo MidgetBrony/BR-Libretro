@@ -38,3 +38,16 @@ removed, the material was replaced with a neutral cartridge surface, and the
 game artwork is supplied separately at runtime by BOXROOM.
 
 This asset may be used and redistributed only under the terms of CC BY-NC 4.0.
+
+## Genesis / Mega Drive cartridge model
+
+"Sonic 2 Mega Drive Cartridge" by Naser (@naser.ali)
+https://sketchfab.com/naser.ali
+
+Source: https://sketchfab.com/3d-models/sonic-2-mega-drive-cartridge-4c453f8527384c718f652a9f04067119
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+Modified for BR-Libretro: converted the FBX model to GLB and replaced the
+game-specific label with a reusable artwork panel. No endorsement by the
+model creator or platform owner is implied.

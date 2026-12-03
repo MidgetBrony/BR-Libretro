@@ -87,16 +87,26 @@ internal sealed class CoreMap
             core = platformOverride;
             return true;
         }
-        if (Extensions.TryGetValue(rom.ContentExtension, out string mapped) && IsInstalled(mapped))
+        RomPlatformCatalog.TryGet(rom.PlatformId, out RomPlatform platform);
+        if (TryGetMappedCore(platform, rom.ContentExtension, out string mapped) && IsInstalled(mapped))
         {
             core = mapped;
             return true;
         }
-        if (RomPlatformCatalog.TryGet(rom.PlatformId, out RomPlatform platform))
+        if (platform != null)
         {
             foreach (string candidate in platform.PreferredCores)
-                if (IsInstalled(candidate)) { core = candidate; return true; }
+                if (ConfiguredCoreFormats.Supports(candidate, rom.ContentExtension) && IsInstalled(candidate))
+                { core = candidate; return true; }
         }
+        return false;
+    }
+
+    internal bool TryGetMappedCore(RomPlatform platform, string extension, out string core)
+    {
+        if (Extensions.TryGetValue(extension, out core) && RomPlatformCatalog.AllowsGlobalCore(platform, extension, core))
+            return true;
+        core = null;
         return false;
     }
 

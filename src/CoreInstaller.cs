@@ -16,12 +16,15 @@ namespace BR_Libretro;
 internal static class CoreInstaller
 {
     private const string OwnerId = "com.midgetbrony.br-libretro.core-installer";
-    private const string ClientUserAgent = "BR-Libretro/0.6.36";
+    private const string ClientUserAgent = "BR-Libretro/0.6.37";
     private const string BuildbotRoot = "https://buildbot.libretro.com/nightly/windows/x86_64/latest/";
     private const string CoreInfoUrl = "https://buildbot.libretro.com/assets/frontend/info.zip";
     private const long MaximumArchiveBytes = 512L * 1024 * 1024;
     private const long MaximumCoreBytes = 1024L * 1024 * 1024;
     private const int CataloguePageSize = 10;
+    private static readonly System.Reflection.MethodInfo AddSubmittableTextInput = typeof(ModMenu).GetMethod(
+        nameof(ModMenu.AddTextInput), new[] { typeof(string), typeof(Func<string>), typeof(Action<string>),
+            typeof(string), typeof(Action<string>) });
     private static readonly Regex CatalogueLink = new(
         "href=[\\\"']([^\\\"']*/)?(?<file>[^/\\\"']+_libretro\\.dll\\.zip)[\\\"']",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -69,7 +72,7 @@ internal static class CoreInstaller
         }
     }
 
-    private static readonly CorePackage[] Recommended =
+    private static readonly CorePackage[] CuratedRecommended =
     {
         new("mesen", "Mesen", "NES / Famicom Disk System"),
         new("snes9x", "Snes9x", "Super Nintendo"),
@@ -80,11 +83,35 @@ internal static class CoreInstaller
         new("prboom", "PrBoom", "Doom WAD", true)
     };
 
+    private static readonly CorePackage[] Recommended = BuildRecommended();
+
+    private static CorePackage[] BuildRecommended()
+    {
+        var curated = CuratedRecommended.ToDictionary(core => core.Id, StringComparer.OrdinalIgnoreCase);
+        return RomPlatformCatalog.All.Where(platform => !platform.Experimental && platform.PreferredCores.Length > 0)
+            .GroupBy(platform => platform.PreferredCores[0], StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                curated.TryGetValue(group.Key, out CorePackage known);
+                string systems = string.Join(" / ", group.Select(platform => platform.DisplayName));
+                return new CorePackage(group.Key, known?.Name, systems, known?.NeedsWarning ?? false);
+            })
+            .OrderBy(package => package.Name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
     private static CoreMap coreMap;
     private static List<CorePackage> catalogue;
     private static bool installing, catalogueLoading;
-    private static string catalogueFilter = string.Empty;
-    private static int cataloguePage;
+    private sealed class CoreListState
+    {
+        internal string Draft = string.Empty;
+        internal string Query = string.Empty;
+        internal int Page;
+    }
+    private static readonly CoreListState OfficialList = new();
+    private static readonly CoreListState RecommendedList = new();
+    private static readonly CoreListState InstalledList = new();
     private static string editingExtension, editingCore, originalExtension;
     private static Action mappingReturn;
 
@@ -103,8 +130,8 @@ internal static class CoreInstaller
         int installed = EnumerateInstalled().Count;
         menu.AddButton("Recommended cores", OpenRecommendedMenu,
             "Curated defaults for BR-Libretro");
-        menu.AddButton("Browse all official cores", OpenCatalogue,
-            catalogue == null ? "Load the live Libretro catalogue" : $"{catalogue.Count} cores cached this session");
+        menu.AddButton("Search and install cores", OpenCatalogue,
+            catalogue == null ? "Browse the official catalogue by console or core" : $"{catalogue.Count} official cores");
         menu.AddButton("Installed cores", OpenInstalledMenu,
             installed == 1 ? "1 core installed" : $"{installed} cores installed");
         menu.AddButton("File type mappings", () => OpenMappingsMenu(OpenMenu),
@@ -122,19 +149,8 @@ internal static class CoreInstaller
         return menu;
     }
 
-    private static void OpenRecommendedMenu()
-    {
-        ModMenu menu = CreateMenu(".recommended", "Recommended Cores",
-            "Defaults already recognized by BR-Libretro");
-        foreach (CorePackage item in Recommended)
-        {
-            CorePackage package = item;
-            menu.AddButton(package.Name, () => OpenCoreDetails(package, OpenRecommendedMenu),
-                PackageDetail(package));
-        }
-        menu.AddButton("Back", OpenMenu);
-        menu.Show();
-    }
+    private static void OpenRecommendedMenu() =>
+        ShowCoreList(".recommended", "Recommended Cores", Recommended, RecommendedList, OpenRecommendedMenu);
 
     private static void OpenCatalogue()
     {
@@ -186,7 +202,7 @@ internal static class CoreInstaller
                 }
                 catalogue = found.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
                 if (catalogue.Count == 0) throw new InvalidDataException("No core packages were found in the catalogue.");
-                cataloguePage = 0;
+                OfficialList.Page = 0;
                 MelonLogger.Msg($"Loaded {catalogue.Count} Windows x64 cores from the Libretro buildbot.");
             }
             catch (Exception ex) { failure = ex.Message; }
@@ -221,42 +237,54 @@ internal static class CoreInstaller
         else ShowCataloguePage();
     }
 
-    private static void ShowCataloguePage()
-    {
-        List<CorePackage> filtered = FilteredCatalogue();
-        int pages = Math.Max(1, (filtered.Count + CataloguePageSize - 1) / CataloguePageSize);
-        cataloguePage = Math.Max(0, Math.Min(cataloguePage, pages - 1));
-        ModMenu menu = CreateMenu(".catalogue", "All Official Cores",
-            $"Page {cataloguePage + 1} of {pages} - {filtered.Count} matches");
-        menu.AddTextInput("Search by core or system", () => catalogueFilter,
-            value => catalogueFilter = value ?? string.Empty, "Example: Nintendo, MAME, mesen");
-        menu.AddButton("Apply search", () => { cataloguePage = 0; ShowCataloguePage(); },
-            string.IsNullOrWhiteSpace(catalogueFilter) ? "Showing every available core" : catalogueFilter);
+    private static void ShowCataloguePage() =>
+        ShowCoreList(".catalogue", "Core Catalog", catalogue, OfficialList,
+            ShowCataloguePage, RefreshCatalogue);
 
-        foreach (CorePackage item in filtered.Skip(cataloguePage * CataloguePageSize).Take(CataloguePageSize))
+    private static void ShowCoreList(string suffix, string title, IEnumerable<CorePackage> packages,
+        CoreListState state, Action reopen, Action refresh = null)
+    {
+        var matches = CoreSearch.ForQuery(state.Query);
+        List<CorePackage> filtered = packages.Where(package =>
+            matches(package.Id, package.Name, package.Systems, package.SupportedExtensions)).ToList();
+        int pages = Math.Max(1, (filtered.Count + CataloguePageSize - 1) / CataloguePageSize);
+        state.Page = Math.Max(0, Math.Min(state.Page, pages - 1));
+        ModMenu menu = CreateMenu(suffix, title, $"Page {state.Page + 1} of {pages} - {filtered.Count} {(filtered.Count == 1 ? "match" : "matches")}");
+        void Submit(string value)
+        {
+            if (!menu.IsOpen) return;
+            state.Draft = value ?? string.Empty;
+            state.Query = state.Draft.Trim();
+            state.Page = 0;
+            reopen();
+        }
+        const string label = "Search by console, core or file type";
+        const string examples = "Examples: PSX, Game Boy, Mesen, .chd";
+        Func<string> getDraft = () => state.Draft;
+        Action<string> setDraft = value => state.Draft = value ?? string.Empty;
+        if (AddSubmittableTextInput != null)
+            AddSubmittableTextInput.Invoke(menu, new object[] { label + " (Enter)", getDraft, setDraft, examples, (Action<string>)Submit });
+        else
+            menu.AddTextInput(label, getDraft, setDraft, examples);
+        menu.AddButton("Search", () => Submit(state.Draft),
+            state.Query.Length == 0 ? "Showing all cores in this list" : "Current filter: " + state.Query);
+        if (state.Query.Length > 0)
+            menu.AddButton("Clear search", () => { state.Draft = state.Query = string.Empty; state.Page = 0; reopen(); });
+        if (filtered.Count == 0)
+            menu.AddLabel(state.Query.Length == 0 ? "No cores in this list." : "No matches. Try another console or core name.");
+
+        foreach (CorePackage item in filtered.Skip(state.Page * CataloguePageSize).Take(CataloguePageSize))
         {
             CorePackage package = item;
-            menu.AddButton(package.Name, () => OpenCoreDetails(package, ShowCataloguePage),
-                PackageDetail(package));
+            menu.AddButton(package.Name, () => OpenCoreDetails(package, reopen), PackageDetail(package));
         }
-        if (cataloguePage > 0)
-            menu.AddButton("Previous page", () => { cataloguePage--; ShowCataloguePage(); });
-        if (cataloguePage + 1 < pages)
-            menu.AddButton("Next page", () => { cataloguePage++; ShowCataloguePage(); });
-        menu.AddButton("Refresh official catalogue", RefreshCatalogue);
+        if (state.Page > 0)
+            menu.AddButton("Previous page", () => { state.Page--; reopen(); });
+        if (state.Page + 1 < pages)
+            menu.AddButton("Next page", () => { state.Page++; reopen(); });
+        if (refresh != null) menu.AddButton("Refresh official catalogue", refresh);
         menu.AddButton("Back", OpenMenu);
         menu.Show();
-    }
-
-    private static List<CorePackage> FilteredCatalogue()
-    {
-        if (catalogue == null) return new List<CorePackage>();
-        string filter = (catalogueFilter ?? string.Empty).Trim();
-        if (filter.Length == 0) return catalogue;
-        return catalogue.Where(p => p.Id.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
-            p.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
-            p.Systems.IndexOf(filter, StringComparison.OrdinalIgnoreCase) >= 0 ||
-            p.SupportedExtensions.Any(value => value.IndexOf(filter.TrimStart('.'), StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
     }
 
     private static void ApplyCoreInfo(byte[] zipBytes)
@@ -291,21 +319,8 @@ internal static class CoreInstaller
         MelonLogger.Msg($"Applied official metadata to {enriched} Libretro cores.");
     }
 
-    private static void OpenInstalledMenu()
-    {
-        List<CorePackage> installed = EnumerateInstalled();
-        ModMenu menu = CreateMenu(".installed", "Installed Cores",
-            installed.Count == 1 ? "1 core available" : $"{installed.Count} cores available");
-        if (installed.Count == 0) menu.AddLabel("No libretro cores are installed yet.");
-        foreach (CorePackage item in installed)
-        {
-            CorePackage package = item;
-            menu.AddButton(package.Name, () => OpenCoreDetails(package, OpenInstalledMenu),
-                package.Id + " | Installed");
-        }
-        menu.AddButton("Back", OpenMenu);
-        menu.Show();
-    }
+    private static void OpenInstalledMenu() =>
+        ShowCoreList(".installed", "Installed Cores", EnumerateInstalled(), InstalledList, OpenInstalledMenu);
 
     private static List<CorePackage> EnumerateInstalled()
     {
@@ -329,7 +344,10 @@ internal static class CoreInstaller
             .Where(pair => string.Equals(pair.Value, package.Id, StringComparison.OrdinalIgnoreCase))
             .Select(pair => "." + pair.Key).OrderBy(value => value, StringComparer.OrdinalIgnoreCase));
         ModMenu menu = CreateMenu(".core." + package.Id, package.Name, package.Id + "_libretro.dll");
-        menu.AddLabel(string.IsNullOrWhiteSpace(package.Systems) ? "Official Libretro Windows x64 core." : package.Systems);
+        string linkedConsoles = CoreSearch.LinkedConsoleNames(package.Id);
+        menu.AddLabel(linkedConsoles.Length > 0 ? "BOXROOM consoles: " + linkedConsoles : "No built-in BOXROOM console mapping.");
+        if (!string.IsNullOrWhiteSpace(package.Systems))
+            menu.AddLabel("Libretro systems: " + package.Systems);
         menu.AddLabel(package.IsInstalled ? "Status: Installed" : "Status: Not installed");
         if (package.IsExperimental) menu.AddLabel("Libretro marks this core as experimental.");
         if (package.SupportedExtensions.Length > 0)
@@ -552,6 +570,7 @@ internal static class CoreInstaller
         {
             string backupMessage = backupPath == null ? string.Empty : $" Previous core: {backupPath}";
             RomConsoleUi.RefreshGroups(coreMap);
+            RomLibrarySystem.Reload();
             MelonLogger.Msg($"Installed {package.Name} from {package.DownloadUrl}. SHA-256: {installedHash}.{backupMessage}");
             ModsUi.ShowToast(newlyInstalled
                 ? $"{package.Name} installed. Console tabs refreshed."
@@ -702,7 +721,9 @@ internal static class CoreInstaller
 
     private static string PackageDetail(CorePackage package)
     {
-        string subject = string.IsNullOrWhiteSpace(package.Systems) ? package.Id : package.Systems;
+        string linked = CoreSearch.LinkedConsoleNames(package.Id);
+        string subject = linked.Length > 0 ? "BOXROOM: " + linked :
+            (string.IsNullOrWhiteSpace(package.Systems) ? "No BOXROOM mapping" : package.Systems + " (Libretro only)");
         return subject + " | " + (package.IsInstalled ? "Installed" : "Not installed");
     }
 
