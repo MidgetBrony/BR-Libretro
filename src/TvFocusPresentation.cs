@@ -14,6 +14,13 @@ internal sealed class TvFocusPresentation
     private const BindingFlags InstanceFields = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly FieldInfo StackField = typeof(PlayerInteractionTool).GetField("heldStackDisplay", InstanceFields);
     private static readonly FieldInfo InspectorField = typeof(PlayerInteractionTool).GetField("boxInspector", InstanceFields);
+    private static readonly FieldInfo MediaStageField = typeof(PlayerInteractionTool).GetField("mediaStageHolder", InstanceFields);
+    private static readonly FieldInfo[] NativeHeldFields = {
+        typeof(PlayerInteractionTool).GetField("inHandGameBox", InstanceFields),
+        typeof(PlayerInteractionTool).GetField("inHandAlbumBox", InstanceFields),
+        typeof(PlayerInteractionTool).GetField("inHandVideoBox", InstanceFields)
+    };
+    private const string GenericHeldPrefix = "BR-MediaAPI Held ";
     private static readonly FieldInfo PreviewField = typeof(ObjectPlacer).GetField("preview", InstanceFields);
     private static readonly FieldInfo FootprintField = typeof(ObjectPlacer).GetField("footprintIndicator", InstanceFields);
     private readonly Dictionary<CanvasGroup, float> alpha = new();
@@ -34,8 +41,15 @@ internal sealed class TvFocusPresentation
         HideUi<UIControlHintsContainer>();
         HideUi<UIChangeableReticle>();
 
+        // BR-MediaAPI mounts its held Books/ROMs directly under the camera (or
+        // the fallback media stage), not under the native held-stack object.
+        HideGenericHeldChildren(Camera.main != null ? Camera.main.transform : null);
         if (tool != null)
         {
+            HideGenericHeldChildren(MediaStageField?.GetValue(tool) as Transform);
+            foreach (var field in NativeHeldFields)
+                if (field?.GetValue(tool) is Component model && model != null)
+                    HideRenderers(model.gameObject);
             if (StackField?.GetValue(tool) is HeldStackDisplay stack && stack != null)
                 HideRenderers(stack.gameObject);
             if (InspectorField?.GetValue(tool) is BoxInspector inspector &&
@@ -59,6 +73,17 @@ internal sealed class TvFocusPresentation
             var group = view.GetComponent<CanvasGroup>() ?? view.gameObject.AddComponent<CanvasGroup>();
             if (!alpha.ContainsKey(group)) alpha.Add(group, group.alpha);
             group.alpha = 0f;
+        }
+    }
+
+    private void HideGenericHeldChildren(Transform root)
+    {
+        if (root == null) return;
+        for (int i = 0; i < root.childCount; i++)
+        {
+            Transform child = root.GetChild(i);
+            if (child != null && child.name.StartsWith(GenericHeldPrefix, System.StringComparison.Ordinal))
+                HideRenderers(child.gameObject);
         }
     }
 
