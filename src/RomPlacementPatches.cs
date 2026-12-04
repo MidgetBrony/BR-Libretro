@@ -19,6 +19,10 @@ internal static class RomPlacementPatches
 
     private static bool IsHoldingRom(PlayerInteractionTool tool) => HeldMediaField?.GetValue(tool) is RomData;
 
+    internal static bool IsShelfPlacementTarget(PlayerInteractionTool tool) =>
+        LookingAtContainerField?.GetValue(tool) is PlaceableMediaContainer container && container != null ||
+        freePlacementSurfaceFrame == Time.frameCount;
+
     [HarmonyPatch(typeof(PlayerInteractionTool), "CheckLookingAtPlaceable")]
     private static class ShelfTopFreePlacementPatch
     {

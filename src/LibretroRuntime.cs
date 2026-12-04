@@ -54,7 +54,6 @@ public sealed class LibretroRuntime : IDisposable
             string directory = Path.GetDirectoryName(launchPath), name = Path.GetFileNameWithoutExtension(launchPath);
             wrapper = new Wrapper(settings, coreName, directory, new[] { name }, launchPath);
             if (!wrapper.StartContent()) { MelonLogger.Error($"Could not start core '{coreName}' with '{rom.ContentPath}'."); return; }
-            MelonLogger.Msg($"Libretro content loaded: {wrapper.Core.SystemInfo.LibraryName} {wrapper.Core.SystemInfo.LibraryVersion}, {wrapper.Game.SystemAVInfo.BaseWidth}x{wrapper.Game.SystemAVInfo.BaseHeight} @ {wrapper.Game.SystemAVInfo.Fps:0.##} fps, native audio {wrapper.Game.SystemAVInfo.SampleRate} Hz.");
             wrapper.InitGraphics(); wrapper.InitAudio(); wrapper.InputHandler.Enabled = true;
             running = true;
             double frameMs = 1000.0 / Math.Max(1.0, wrapper.Game.SystemAVInfo.Fps);
@@ -71,7 +70,6 @@ public sealed class LibretroRuntime : IDisposable
             try { wrapper?.StopContent(); } catch (Exception ex) { MelonLogger.Warning("Libretro shutdown: " + ex.Message); }
             wrapper = null; running = false;
             content?.Dispose();
-            MelonLogger.Msg("Libretro core thread stopped.");
         }
     }
 
@@ -94,6 +92,5 @@ public sealed class LibretroRuntime : IDisposable
         graphics.DisposeUnityResources();
         audio?.Dispose();
         if (ReferenceEquals(Current, this)) Current = null;
-        MelonLogger.Msg("Libretro runtime shutdown completed cleanly.");
     }
 }

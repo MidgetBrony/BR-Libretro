@@ -75,7 +75,8 @@ namespace SK.Libretro
             RETRO_ENVIRONMENT.GET_LANGUAGE                                        => _wrapper.GetLanguage(data),
             RETRO_ENVIRONMENT.GET_CURRENT_SOFTWARE_FRAMEBUFFER                    => _wrapper.GraphicsHandler.GetCurrentSoftwareFramebuffer(data),
             RETRO_ENVIRONMENT.GET_HW_RENDER_INTERFACE                             => _wrapper.GraphicsHandler.GetHwRenderInterface(data),
-            // RETRO_ENVIRONMENT.GET_VFS_INTERFACE                                   => _wrapper.VFSHandler.GetVfsInterface(data),
+            // Optional capability probe: the core can fall back to ordinary file IO.
+            RETRO_ENVIRONMENT.GET_VFS_INTERFACE                                   => false,
             RETRO_ENVIRONMENT.GET_LED_INTERFACE                                   => _wrapper.LedHandler.GetLedInterface(data),
             RETRO_ENVIRONMENT.GET_AUDIO_VIDEO_ENABLE                              => _wrapper.EnvironmentHandler.GetAudioVideoEnable(data),
             RETRO_ENVIRONMENT.GET_MIDI_INTERFACE                                  => _wrapper.EnvironmentHandler.EnvironmentNotImplemented(cmd),

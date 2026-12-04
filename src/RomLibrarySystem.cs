@@ -159,7 +159,6 @@ internal static class RomLibrarySystem
             }
             SaveAtomic(RegistryPath, registry);
             OnLibraryReady?.Invoke(GetKnownItems());
-            MelonLogger.Msg($"ROM media library ready: {Status()}. Sources: {SourcesPath}");
         }
         catch (Exception ex)
         {

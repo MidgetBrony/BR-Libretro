@@ -13,7 +13,7 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
-[assembly: MelonInfo(typeof(BR_Libretro.Core), "BR-Libretro", "0.6.37", "MidgetBrony")]
+[assembly: MelonInfo(typeof(BR_Libretro.Core), "BR-Libretro", "0.6.42", "MidgetBrony")]
 [assembly: MelonGame("NestedLoop", "BOXROOM")]
 [assembly: MelonAdditionalDependencies("Boxroom_TV", "ModsPanel", "BR_MediaAPI")]
 
@@ -28,12 +28,12 @@ public sealed class Core : MelonMod
     private LibretroRuntime runtime;
     private BoxroomTvDisplayLease displayLease;
     private AudioBridge audio;
+    private readonly TvFocusPresentation focusPresentation = new();
     private Camera camera;
     private Vector3 roomCameraPosition;
     private Quaternion roomCameraRotation;
     private FirstPersonController controller;
-    private bool previousPlayerCanMove, previousCameraCanMove, primaryWasPressed, tvMode;
-    private bool firstFrameAttached;
+    private bool previousPlayerCanMove, previousCameraCanMove, tvMode;
     private float unfocusedSince = -1f;
     private MelonPreferences_Entry<float> holdToStopSeconds, autoOffMinutes, tvVolume, audioRange;
     private readonly List<InputActionMap> lockedActionMaps = new();
@@ -44,7 +44,9 @@ public sealed class Core : MelonMod
     {
         activeInstance = this;
         DataPaths.Ensure();
-        RomLifecycleDiagnostics.Initialize();
+        MelonPreferences_Category prefs = MelonPreferences.CreateCategory("BR-Libretro");
+        var lifecycle = prefs.CreateEntry("TraceRomLifecycle", false, description: "Trace ROM lifecycle to a diagnostic file for this launch. Off by default.");
+        RomLifecycleDiagnostics.Initialize(lifecycle.Value);
         coreMap = CoreMap.Load();
         CoreInstaller.Initialize(coreMap);
         MediaApi.Register(new MediaTypeDefinition
@@ -75,7 +77,7 @@ public sealed class Core : MelonMod
             {
                 PrimaryActionLabel = "Play",
                 PrefabFactory = item => RomPhysicalMedia.CreateInspect((RomData)item),
-                OnPrimaryAction = context => activeInstance?.TryStart(context.Item as RomData)
+                OnPrimaryAction = context => activeInstance?.PlayFromInspector(context.Item as RomData)
             },
             LibraryFolder = new MediaLibraryFolderOptions
             {
@@ -89,14 +91,12 @@ public sealed class Core : MelonMod
                 ShowRootControls = false
             }
         });
-        MelonPreferences_Category prefs = MelonPreferences.CreateCategory("BR-Libretro");
         holdToStopSeconds = prefs.CreateEntry("HoldToStopSeconds", 1.25f, "Hold power key to stop game");
         autoOffMinutes = prefs.CreateEntry("AutoOffMinutes", 15f, "Stop after this many minutes outside TV mode; 0 disables");
         tvVolume = prefs.CreateEntry("Volume", 0.65f, "TV game volume");
         audioRange = prefs.CreateEntry("AudioRange", 3f, "Maximum audible distance from TV");
         InputBindings.Initialize(prefs);
         RegisterSettings();
-        LoggerInstance.Msg($"Ready. ROMs are first-class BOXROOM media. Cores: {DataPaths.Cores} | ROM library: {DataPaths.Roms}.");
     }
 
     public override void OnUpdate()
@@ -105,11 +105,7 @@ public sealed class Core : MelonMod
         RomArtworkEditor.Tick();
         PlayerInteractionTool tool = GetInteractionTool();
         RomLifecycleDiagnostics.Poll(tool);
-        UpdateLaunchHint();
-        PlayerInputContext context = Singleton<InputManager>.Instance?.CurrentPlayerInputContext;
-        bool primary = (context != null && context.PrimaryPressedThisFrame) || Input.GetKeyDown(KeyCode.E);
-        if (primary && !primaryWasPressed && runtime == null) TryStart(tool?.CurrentHeldMediaItem as RomData);
-        primaryWasPressed = primary;
+        UpdateHeldPlay(tool, Singleton<InputManager>.Instance?.CurrentPlayerInputContext);
 
         if (runtime == null) return;
         if (displayLease?.IsActive != true)
@@ -121,7 +117,6 @@ public sealed class Core : MelonMod
         audio?.Update(displayLease.ScreenCenter, tvVolume.Value, audioRange.Value);
         if (!tvMode && autoOffMinutes.Value > 0f && unfocusedSince >= 0f && Time.unscaledTime - unfocusedSince >= autoOffMinutes.Value * 60f)
         {
-            LoggerInstance.Msg("Libretro unattended timer expired; stopping game and restoring TV.");
             StopRuntime(); return;
         }
         if (tvMode) KeepBoxroomInputLocked();
@@ -130,11 +125,6 @@ public sealed class Core : MelonMod
         if (runtime.PumpVideo(out Texture2D texture) && displayLease?.IsActive == true)
         {
             BindScreenTexture(texture);
-            if (!firstFrameAttached)
-            {
-                firstFrameAttached = true;
-                LoggerInstance.Msg($"First libretro frame attached to TV ({texture.width}x{texture.height}).");
-            }
         }
     }
 
@@ -147,12 +137,20 @@ public sealed class Core : MelonMod
         return interaction != null ? interaction : null;
     }
 
-    private void UpdateLaunchHint()
+    private void UpdateHeldPlay(PlayerInteractionTool tool, PlayerInputContext input)
     {
-        RomData game = GetInteractionTool()?.CurrentHeldMediaItem as RomData;
-        bool available = runtime == null && !ModsUi.IsMenuOpen && game != null &&
-                         coreMap?.TryResolve(game, out _) == true && HasLookedAtDisplay();
-        if (available)
+        RomData game = tool?.CurrentHeldMediaItem as RomData;
+        // Native Primary also shelves the held item and paints artwork. Only
+        // participate when this input is actually targeting a playable display.
+        if (runtime != null || ModsUi.IsMenuOpen || input == null ||
+            input.PaintArtModifierPressed || input.PlacementModifierPressed || game == null ||
+            !TryGetDisplayTarget(tool, out GameImagePainter painter, out PlacementTag tag))
+        {
+            ClearLaunchHint();
+            return;
+        }
+
+        if (coreMap?.TryResolve(game, out _) == true)
         {
             launchHint ??= new HintHandle("BRLibretro.Launch", new ControlHint
             {
@@ -160,26 +158,37 @@ public sealed class Core : MelonMod
                 bindingKeys = new[] { "Primary" },
                 priority = 2
             });
-            return;
         }
-        ClearLaunchHint();
+        else
+        {
+            ClearLaunchHint();
+        }
+
+        if (input.PrimaryPressedThisFrame)
+            TryStart(game, painter, tag);
     }
 
-    private bool HasLookedAtDisplay()
+    private static bool TryGetDisplayTarget(PlayerInteractionTool tool, out GameImagePainter painter, out PlacementTag tag)
     {
-        PlacementTag tag = GetInteractionTool()?.LookingAtPlaceableTag;
-        GameImagePainter painter = tag?.GetComponent<GameImagePainter>()
-                                   ?? tag?.GetComponentInChildren<GameImagePainter>(true);
-        if (painter != null && tag != null) return true;
+        painter = null;
+        tag = null;
+        if (tool == null || RomPlacementPatches.IsShelfPlacementTarget(tool)) return false;
+
+        tag = tool.LookingAtPlaceableTag;
+        painter = tag?.GetComponent<GameImagePainter>() ?? tag?.GetComponentInChildren<GameImagePainter>(true);
+        if (BoxroomTvApi.IsSupportedDisplay(painter, tag)) return true;
+
         Camera view = Camera.main;
         if (view == null || !Physics.Raycast(view.transform.position, view.transform.forward, out RaycastHit hit, 4f))
             return false;
+        if (hit.collider.GetComponentInParent<PlaceableMediaContainer>() != null)
+            return false;
+
         painter = hit.collider.GetComponent<GameImagePainter>()
                   ?? hit.collider.GetComponentInParent<GameImagePainter>();
-        tag = hit.collider.GetComponentInParent<PlacementTag>()
-              ?? painter?.GetComponentInParent<PlacementTag>();
+        tag = hit.collider.GetComponentInParent<PlacementTag>() ?? painter?.GetComponentInParent<PlacementTag>();
         painter ??= tag?.GetComponentInChildren<GameImagePainter>(true);
-        return painter != null && tag != null;
+        return BoxroomTvApi.IsSupportedDisplay(painter, tag);
     }
 
     private void ClearLaunchHint()
@@ -188,33 +197,20 @@ public sealed class Core : MelonMod
         launchHint = null;
     }
 
-    private void TryStart(RomData game)
+    private void PlayFromInspector(RomData game)
     {
-        PlacementTag tag = GetInteractionTool()?.LookingAtPlaceableTag;
-        if (game == null) return;
-
-        GameImagePainter painter = tag?.GetComponent<GameImagePainter>()
-                                   ?? tag?.GetComponentInChildren<GameImagePainter>(true);
-        if (painter == null)
+        if (game == null || runtime != null) return;
+        if (!TryGetDisplayTarget(GetInteractionTool(), out GameImagePainter painter, out PlacementTag tag))
         {
-            Camera view = Camera.main;
-            if (view == null || !Physics.Raycast(view.transform.position, view.transform.forward, out RaycastHit hit, 4f))
-            {
-                LoggerInstance.Warning($"Cannot start '{game.DisplayName}': no TV screen is under the crosshair.");
-                return;
-            }
-
-            painter = hit.collider.GetComponent<GameImagePainter>()
-                      ?? hit.collider.GetComponentInParent<GameImagePainter>();
-            tag = hit.collider.GetComponentInParent<PlacementTag>()
-                  ?? painter?.GetComponentInParent<PlacementTag>();
-            painter ??= tag?.GetComponentInChildren<GameImagePainter>(true);
-            if (painter == null || tag == null)
-            {
-                LoggerInstance.Warning($"Cannot start '{game.DisplayName}': the looked-at object is not a supported TV screen.");
-                return;
-            }
+            ModsUi.ShowToast("Aim at a supported TV screen to play this ROM.");
+            return;
         }
+        TryStart(game, painter, tag);
+    }
+
+    private void TryStart(RomData game, GameImagePainter painter, PlacementTag tag)
+    {
+        if (runtime != null) return;
         if (!coreMap.TryResolve(game, out string core))
         {
             LoggerInstance.Warning($"No compatible installed libretro core could resolve '{game.DisplayName}' ({game.PlatformId}). Check {DataPaths.Config}\\core-map.json and {DataPaths.Cores}.");
@@ -240,24 +236,32 @@ public sealed class Core : MelonMod
             displayLease = null;
             throw;
         }
-        firstFrameAttached = false;
         displayLease.RegisterFocusHandlers(
             () => tvMode,
             () => SetTvMode(true),
             () => SetTvMode(false),
             () =>
             {
-                LoggerInstance.Msg("F2 held: stopping libretro game and restoring TV.");
                 StopRuntime();
             },
             Mathf.Max(0.5f, holdToStopSeconds.Value));
         SetTvMode(true);
-        LoggerInstance.Msg($"Starting '{game.DisplayName}' in-process with {core}_libretro.dll. Boxroom-TV owns F2 screen focus.");
+    }
+
+    public override void OnLateUpdate()
+    {
+        if (!tvMode) return;
+        if (camera == null)
+        {
+            StopRuntime();
+            return;
+        }
+        focusPresentation.Refresh(GetInteractionTool());
     }
 
     private void SetTvMode(bool active)
     {
-        if (runtime == null) return;
+        if (runtime == null || tvMode == active) return;
         if (active)
         {
             camera = Camera.main;
@@ -274,9 +278,12 @@ public sealed class Core : MelonMod
             Vector3 a = bounds.center - normal * distance, b = bounds.center + normal * distance;
             Vector3 position = Vector3.Distance(a, roomCameraPosition) <= Vector3.Distance(b, roomCameraPosition) ? a : b;
             camera.transform.position = position; camera.transform.rotation = Quaternion.LookRotation(bounds.center - position, Vector3.up);
+            ClearLaunchHint();
+            focusPresentation.Begin(GetInteractionTool());
         }
         else
         {
+            focusPresentation.Restore();
             if (camera != null) { camera.transform.position = roomCameraPosition; camera.transform.rotation = roomCameraRotation; }
             if (controller != null) { controller.playerCanMove = previousPlayerCanMove; controller.cameraCanMove = previousCameraCanMove; }
             UnlockBoxroomInput();
@@ -287,6 +294,7 @@ public sealed class Core : MelonMod
 
     private void StopRuntime(bool restorePlayerState = true)
     {
+        focusPresentation.Restore();
         if (restorePlayerState && tvMode) SetTvMode(false);
         else if (!restorePlayerState)
         {
@@ -305,7 +313,6 @@ public sealed class Core : MelonMod
         if (restorePlayerState) displayLease?.Dispose();
         displayLease = null;
         unfocusedSince = -1f;
-        firstFrameAttached = false;
     }
 
     private void BindScreenTexture(Texture texture)
@@ -385,7 +392,6 @@ public sealed class Core : MelonMod
     public override void OnApplicationQuit()
     {
         applicationQuitting = true;
-        LoggerInstance.Msg("BOXROOM quit requested; stopping the active libretro session before engine shutdown.");
         StopRuntime(false);
     }
 

@@ -15,7 +15,7 @@ internal sealed class AudioBridge : IAudioProcessor
     private Sound sound;
     private Channel channel;
     private ChannelGroup channelGroup;
-    private bool disposed, loggedInput, loggedOutput, loggedDrop, loggedPrime, loggedUnderrun, bufferPrimed;
+    private bool disposed, loggedDrop, loggedUnderrun, bufferPrimed;
     private volatile bool startRequested;
     private SOUND_PCMREAD_CALLBACK pcmReadCallback;
 
@@ -36,11 +36,10 @@ internal sealed class AudioBridge : IAudioProcessor
             sampleRate = rate;
             read = write = count = 0;
             bufferPrimed = false;
-            loggedInput = loggedOutput = loggedDrop = loggedPrime = loggedUnderrun = false;
+            loggedDrop = loggedUnderrun = false;
             disposed = false;
             startRequested = true;
         }
-        MelonLoader.MelonLogger.Msg($"BR-Libretro core reported {sampleRate} Hz audio; creating a matching FMOD source stream.");
     }
 
     internal void Update(Vector3 position, float volume, float maximumDistance)
@@ -90,7 +89,6 @@ internal sealed class AudioBridge : IAudioProcessor
             if (result != RESULT.OK || !channel.hasHandle()) { MelonLoader.MelonLogger.Error($"BR-Libretro FMOD playback failed: {result}"); DisposeFmod(); return; }
             Update(position, volume, maximumDistance);
             channel.setPaused(false);
-            MelonLoader.MelonLogger.Msg($"BR-Libretro audio attached to BOXROOM FMOD at {rate} Hz.");
         }
         catch (Exception ex) { MelonLoader.MelonLogger.Error("BR-Libretro FMOD setup failed: " + ex); DisposeFmod(); }
     }
@@ -98,7 +96,6 @@ internal sealed class AudioBridge : IAudioProcessor
     private unsafe RESULT FillPcm(IntPtr ignoredSound, IntPtr data, uint byteCount)
     {
         int samples = checked((int)(byteCount / sizeof(short)));
-        if (!loggedOutput) { loggedOutput = true; MelonLoader.MelonLogger.Msg($"BR-Libretro FMOD requested its first PCM buffer ({samples} samples)."); }
         short* output = (short*)data;
         lock (gate)
         {
@@ -111,11 +108,6 @@ internal sealed class AudioBridge : IAudioProcessor
                 if (count >= primeSamples)
                 {
                     bufferPrimed = true;
-                    if (!loggedPrime)
-                    {
-                        loggedPrime = true;
-                        MelonLoader.MelonLogger.Msg($"BR-Libretro audio buffer primed with {count / 2} frames.");
-                    }
                 }
                 else
                 {
@@ -146,10 +138,9 @@ internal sealed class AudioBridge : IAudioProcessor
         return RESULT.OK;
     }
 
-    public void ProcessSample(short left, short right) { if (!loggedInput) { loggedInput = true; MelonLoader.MelonLogger.Msg("BR-Libretro received its first PCM samples from the core."); } lock (gate) { Enqueue(left); Enqueue(right); } }
+    public void ProcessSample(short left, short right) { lock (gate) { Enqueue(left); Enqueue(right); } }
     public unsafe void ProcessSampleBatch(IntPtr data, nuint frames, in PositionalData positionalData)
     {
-        if (!loggedInput) { loggedInput = true; MelonLoader.MelonLogger.Msg($"BR-Libretro received its first PCM batch from the core ({frames} frames)."); }
         short* samples = (short*)data;
         lock (gate) for (nuint i = 0; i < frames * 2; i++) Enqueue(samples[i]);
     }

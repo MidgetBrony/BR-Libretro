@@ -21,24 +21,27 @@ internal static class RomLifecycleDiagnostics
     private static readonly Dictionary<string, string> LastStates = new(StringComparer.OrdinalIgnoreCase);
     private static string logPath;
     private static int sequence;
+    private static bool enabled;
     private static string lastToolState = string.Empty;
 
-    internal static string LogPath { get { EnsureInitialized(); return logPath; } }
-
-    internal static void Initialize()
+    internal static void Initialize(bool requested)
     {
-        if (!string.IsNullOrWhiteSpace(logPath)) return;
-        string folder = Path.Combine(DataPaths.Config, "diagnostics");
-        Directory.CreateDirectory(folder);
-        logPath = Path.Combine(folder, $"rom-lifecycle-{DateTime.Now:yyyyMMdd-HHmmss}.log");
-        WriteRaw("BR-Libretro ROM lifecycle diagnostic session");
-        WriteRaw($"Version=0.6.37 Started={DateTimeOffset.Now:O}");
-        MelonLogger.Msg($"ROM lifecycle diagnostics: {logPath}");
+        if (!requested) return;
+        try
+        {
+            string folder = Path.Combine(DataPaths.Config, "diagnostics");
+            Directory.CreateDirectory(folder);
+            logPath = Path.Combine(folder, $"rom-lifecycle-{DateTime.Now:yyyyMMdd-HHmmss}.log");
+            enabled = true;
+            WriteRaw("BR-Libretro ROM lifecycle diagnostic session");
+            WriteRaw($"Version={typeof(Core).Assembly.GetName().Version} Started={DateTimeOffset.Now:O}");
+        }
+        catch (Exception ex) { ReportFailure(ex); }
     }
 
     internal static void Poll(PlayerInteractionTool tool)
     {
-        EnsureInitialized();
+        if (!enabled) return;
         foreach (RomData item in RomLibrarySystem.GetKnownItems())
         {
             string state = State(item, tool);
@@ -60,13 +63,13 @@ internal static class RomLifecycleDiagnostics
 
     internal static void Record(string action, RomData item, Component source = null, RomVisualUsage? usage = null, string detail = null)
     {
-        EnsureInitialized();
+        if (!enabled) return;
         Write(action, item, UnityEngine.Object.FindFirstObjectByType<PlayerInteractionTool>(), source, usage, detail);
     }
 
     internal static void RecordAll(string action, string detail = null)
     {
-        EnsureInitialized();
+        if (!enabled) return;
         PlayerInteractionTool tool = UnityEngine.Object.FindFirstObjectByType<PlayerInteractionTool>();
         IReadOnlyList<RomData> items = RomLibrarySystem.GetKnownItems();
         if (items.Count == 0) WriteRaw($"{Prefix()} {action} no-ROM-items {ToolState(tool, null)} detail=[{Clean(detail)}]");
@@ -107,19 +110,17 @@ internal static class RomLifecycleDiagnostics
     private static string Clean(string value) => string.IsNullOrEmpty(value) ? string.Empty : value.Replace('\r', ' ').Replace('\n', ' ').Replace('[', '(').Replace(']', ')');
     private static string Prefix() => $"{++sequence:D5} {DateTimeOffset.Now:O} frame={Time.frameCount}";
 
-    private static void EnsureInitialized()
-    {
-        if (string.IsNullOrWhiteSpace(logPath)) Initialize();
-    }
-
     private static void WriteRaw(string line)
     {
-        try
-        {
-            lock (Sync) File.AppendAllText(logPath, line + Environment.NewLine);
-            MelonLogger.Msg("[ROM-LIFECYCLE] " + line);
-        }
-        catch (Exception ex) { MelonLogger.Warning("ROM lifecycle diagnostic write failed: " + ex.Message); }
+        if (!enabled) return;
+        try { lock (Sync) File.AppendAllText(logPath, line + Environment.NewLine); }
+        catch (Exception ex) { ReportFailure(ex); }
+    }
+
+    private static void ReportFailure(Exception ex)
+    {
+        enabled = false;
+        MelonLogger.Error("ROM lifecycle trace disabled after a write error: " + ex.Message);
     }
 }
 

@@ -12,8 +12,8 @@ namespace BR_Libretro;
 internal sealed class BrLogProcessor : ILogProcessor
 {
     public bool SupportsColorTags => false;
-    public void LogDebug(string message) => MelonLogger.Msg(message);
-    public void LogInfo(string message) => MelonLogger.Msg(message);
+    public void LogDebug(string message) { }
+    public void LogInfo(string message) { }
     public void LogWarning(string message) => MelonLogger.Warning(message);
     public void LogError(string message) => MelonLogger.Error(message);
     public void LogException(Exception exception) => MelonLogger.Error(exception.ToString());
@@ -24,7 +24,6 @@ internal sealed class BrGraphicsProcessor : IGraphicsProcessor
     private readonly object gate = new();
     private byte[] pending;
     private int width, height;
-    private bool firstFrameReceived;
     internal Texture2D Texture { get; private set; }
 
     public System.Threading.Tasks.ValueTask<IntPtr> GetCurrentSoftwareFramebuffer(int width, int height) => new(IntPtr.Zero);
@@ -68,14 +67,6 @@ internal sealed class BrGraphicsProcessor : IGraphicsProcessor
     private void Publish(byte[] bytes, int w, int h)
     {
         lock (gate) { pending = bytes; width = w; height = h; }
-        if (!firstFrameReceived)
-        {
-            firstFrameReceived = true;
-            byte min = 255, max = 0;
-            for (int i = 0; i < bytes.Length; i += 4)
-                for (int c = 0; c < 3; c++) { byte value = bytes[i + c]; if (value < min) min = value; if (value > max) max = value; }
-            MelonLogger.Msg($"First libretro video frame received ({w}x{h}, RGB range {min}-{max}).");
-        }
     }
     internal bool Pump(out Texture2D texture)
     {
@@ -136,4 +127,16 @@ internal sealed class BrInputProcessor : IInputProcessor
 }
 
 internal sealed class NullLedProcessor : ILedProcessor { public void SetState(int led, int state) { } }
-internal sealed class NullMessageProcessor : IMessageProcessor { public void Dispose() { } public void ShowNotification(string m,uint s,LogLevel l,uint p)=>MelonLogger.Msg(m); public void ShowNotificationAlt(string m,uint s,LogLevel l,uint p)=>MelonLogger.Msg(m); public void ShowStatus(string m)=>MelonLogger.Msg(m); public void ShowProgress(string m,sbyte p)=>MelonLogger.Msg($"{m} ({p}%)"); }
+internal sealed class NullMessageProcessor : IMessageProcessor
+{
+    public void Dispose() { }
+    public void ShowNotification(string message, uint seconds, LogLevel level, uint priority)
+    {
+        if (level >= LogLevel.Error) MelonLogger.Error(message);
+        else if (level == LogLevel.Warning) MelonLogger.Warning(message);
+    }
+    public void ShowNotificationAlt(string message, uint seconds, LogLevel level, uint priority) =>
+        ShowNotification(message, seconds, level, priority);
+    public void ShowStatus(string message) { }
+    public void ShowProgress(string message, sbyte progress) { }
+}
